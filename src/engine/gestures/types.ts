@@ -16,3 +16,10 @@ export type GestureActivation = Readonly<{
   handIndex: number | null;
   heldMs: number;
 }>;
+
+export type GestureHoldStatus = Readonly<{
+  name: GestureName;
+  handIndex: number | null;
+  heldMs: number;
+  progress: number;
+}>;

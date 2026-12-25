@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyHandPose } from "../src/engine/gestures/geometry";
+import { classifyHandPose, distance } from "../src/engine/gestures/geometry";
 import { GestureRecognizer } from "../src/engine/gestures/gesture-recognizer";
 import { CircleDetector } from "../src/engine/gestures/circle-detector";
 import { GestureSampleRecorder } from "../src/engine/gestures/sample-recorder";
@@ -23,6 +23,11 @@ describe("saved hand landmark samples", () => {
     expect(classifyHandPose(handSamples.mediumPinch, new Set(["pinch"]))).toBe("pinch");
   });
 
+  it("scales horizontal gesture distances by the camera aspect ratio", () => {
+    expect(distance({ x: 0, y: 0, z: 0 }, { x: 0.1, y: 0, z: 0 }, 2)).toBeCloseTo(0.2);
+    expect(classifyHandPose(handSamples.openPalm, new Set(), 16 / 9)).toBe("open-palm");
+  });
+
   it("recognizes the dedicated thumbs-up wake gesture", () => {
     expect(isThumbsUp(handSamples.thumbsUp, false)).toBe(true);
     const recognizer = new GestureRecognizer();
@@ -37,6 +42,13 @@ describe("GestureRecognizer", () => {
     expect(recognizer.update([handSamples.openPalm], 0)).toEqual([]);
     expect(recognizer.update([handSamples.openPalm], 100)).toEqual([]);
     expect(recognizer.update([handSamples.openPalm], 160).map((gesture) => gesture.name)).toContain("open-palm");
+  });
+
+  it("reports hold progress before a gesture activates", () => {
+    const recognizer = new GestureRecognizer();
+    recognizer.update([handSamples.openPalm], 0);
+
+    expect(recognizer.holdStatus(75)).toMatchObject({ name: "open-palm", progress: 0.5 });
   });
 
   it("detects two palms held together", () => {

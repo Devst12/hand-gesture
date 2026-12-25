@@ -10,7 +10,7 @@ import { chooseBestTrackingMode, formatBenchmarkTable, summarizeBenchmark, type 
 import { HandSmoother, type RawHand, type TrackedHand } from "@/engine/tracking/smoother";
 import { GestureRecognizer } from "@/engine/gestures/gesture-recognizer";
 import { GestureSampleRecorder } from "@/engine/gestures/sample-recorder";
-import type { GestureActivation, GestureName } from "@/engine/gestures/types";
+import type { GestureActivation, GestureHoldStatus, GestureName } from "@/engine/gestures/types";
 import { GestureRecorder } from "./GestureRecorder";
 import { Toolbar } from "./Toolbar";
 import { DrawingEngine, type InkSettings } from "@/engine/draw/drawing-engine";
@@ -30,6 +30,8 @@ import { ClipRecorder } from "@/engine/recording/clip-recorder";
 import { QualityController, type EffectiveQuality, type QualityMode } from "@/engine/quality/quality-controller";
 import { FaceLayer } from "./FaceLayer";
 import { PerformancePanel } from "./PerformancePanel";
+import { EasyControlPanel } from "./EasyControlPanel";
+import { GestureCalibration, readCalibrationProfile, type GestureCalibrationProfile } from "@/engine/gestures/calibration";
 
 const CONNECTIONS: readonly (readonly [number, number])[] = [
   [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
@@ -38,6 +40,7 @@ const CONNECTIONS: readonly (readonly [number, number])[] = [
 ];
 
 const TRACKING_MODE_STORAGE_KEY = "air-magic-tracking-mode";
+const GESTURE_CALIBRATION_STORAGE_KEY = "air-magic-gesture-calibration";
 const BENCHMARK_MODE_MS = 30_000;
 const EMPTY_PERFORMANCE: PerformanceSample = { cameraFps: 0, frameCaptureMs: 0, handInferenceMs: 0, faceInferenceMs: 0, drawMs: 0, trackingFps: 0, renderFps: 0 };
 
@@ -54,6 +57,15 @@ function storedTrackingMode(): TrackingMode {
 
 function pause(milliseconds: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+}
+
+function storedGestureCalibration(): GestureCalibrationProfile | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return readCalibrationProfile(window.localStorage.getItem(GESTURE_CALIBRATION_STORAGE_KEY));
+  } catch {
+    return null;
+  }
 }
 
 export function Stage() {
@@ -73,6 +85,7 @@ export function Stage() {
   const controllerSetupIdRef = useRef(0);
   const benchmarkRunIdRef = useRef(0);
   const handPredictorRef = useRef(new HandPredictor());
+  const gestureCalibrationRef = useRef(new GestureCalibration());
   const smootherRef = useRef(new HandSmoother());
   const recognizerRef = useRef(new GestureRecognizer());
   const sampleRecorderRef = useRef(new GestureSampleRecorder());
@@ -104,6 +117,13 @@ export function Stage() {
   const [benchmarkRunning, setBenchmarkRunning] = useState(false);
   const [benchmarkStatus, setBenchmarkStatus] = useState("");
   const [benchmarkResults, setBenchmarkResults] = useState<TrackingBenchmarkResult[]>([]);
+  const [gestureCalibrationProfile, setGestureCalibrationProfile] = useState<GestureCalibrationProfile | null>(storedGestureCalibration);
+  const gestureCalibrationProfileRef = useRef<GestureCalibrationProfile | null>(gestureCalibrationProfile);
+  const [calibrationRemainingMs, setCalibrationRemainingMs] = useState(0);
+  const [calibrationStatus, setCalibrationStatus] = useState(() => gestureCalibrationProfile
+    ? `Saved ${gestureCalibrationProfile.handSamples} hand samples and ${gestureCalibrationProfile.pinchSamples} pinch samples.`
+    : "Calibration learns your palm size and pinch distance.");
+  const [holdStatus, setHoldStatus] = useState<GestureHoldStatus | null>(null);
   const [qualityMode, setQualityModeState] = useState<QualityMode>("auto");
   const [effectiveQuality, setEffectiveQuality] = useState<EffectiveQuality>("balanced");
   const [clipRecording, setClipRecording] = useState(false);
@@ -147,6 +167,9 @@ export function Stage() {
     controllerSetupIdRef.current += 1;
     benchmarkRunIdRef.current += 1;
     setBenchmarkRunning(false);
+    gestureCalibrationRef.current.cancel();
+    setCalibrationRemainingMs(0);
+    setHoldStatus(null);
     if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
     animationRef.current = null;
     controllerRef.current?.close();
@@ -201,7 +224,31 @@ export function Stage() {
   const updateHands = (hands: readonly RawHand[], timestampMs: number) => {
     handsRef.current = smootherRef.current.smooth(hands, timestampMs);
     handPredictorRef.current.update(handsRef.current, timestampMs);
-    gesturesRef.current = recognizerRef.current.update(handsRef.current, timestampMs);
+    const video = videoRef.current;
+    const aspectRatio = video && video.videoHeight > 0 ? video.videoWidth / video.videoHeight : 1;
+    gesturesRef.current = recognizerRef.current.update(handsRef.current, timestampMs, aspectRatio, gestureCalibrationProfileRef.current ?? undefined);
+    setHoldStatus(recognizerRef.current.holdStatus(timestampMs));
+    if (gestureCalibrationRef.current.running) {
+      handsRef.current.forEach((hand, handIndex) => {
+        const signNames = gesturesRef.current.filter((gesture) => gesture.handIndex === handIndex).map((gesture) => gesture.name);
+        gestureCalibrationRef.current.sample(hand, aspectRatio, signNames.includes("open-palm"), signNames.includes("pinch"));
+      });
+      const remaining = gestureCalibrationRef.current.remainingMs(timestampMs);
+      setCalibrationRemainingMs(remaining);
+      if (remaining === 0) {
+        const profile = gestureCalibrationRef.current.finish(timestampMs);
+        if (profile) {
+          gestureCalibrationProfileRef.current = profile;
+          setGestureCalibrationProfile(profile);
+          try { window.localStorage.setItem(GESTURE_CALIBRATION_STORAGE_KEY, JSON.stringify(profile)); } catch { /* Calibration still works for this session when storage is unavailable. */ }
+          setCalibrationStatus(`Saved ${profile.handSamples} hand samples and ${profile.pinchSamples} pinch samples.`);
+        } else {
+          gestureCalibrationRef.current.cancel();
+          setCalibrationStatus("No hand samples captured. Try again with your hand visible.");
+        }
+        setCalibrationRemainingMs(0);
+      }
+    }
     const mode = useAirModeStore.getState();
     const wakeAction = wakeGestureRef.current.update(gesturesRef.current, mode.awake);
     if (wakeAction) {
@@ -568,6 +615,13 @@ export function Stage() {
     }
   };
 
+  const startGestureCalibration = () => {
+    if (!running) return;
+    gestureCalibrationRef.current.start(performance.now());
+    setCalibrationRemainingMs(30_000);
+    setCalibrationStatus("Calibration is running.");
+  };
+
   const updateFaceInferenceMs = useCallback((milliseconds: number) => {
     performanceMetricsRef.current = { ...performanceMetricsRef.current, faceInferenceMs: milliseconds };
   }, []);
@@ -576,8 +630,10 @@ export function Stage() {
     const browser = navigator.userAgent;
     const camera = devices.find((device) => device.deviceId === selectedDevice)?.label ?? "Default camera";
     const report = [
-      "Phase: 10",
+      "Phase: 11",
       `Render FPS / tracking FPS: ${renderFps} / ${trackingFps}`,
+      `Detected sign / wake state: ${holdStatus?.name ?? "none"} / ${awake ? "awake" : "sleeping"}`,
+      `Calibration: ${gestureCalibrationProfile ? `${gestureCalibrationProfile.handSamples} hand samples, ${gestureCalibrationProfile.pinchSamples} pinch samples` : calibrationStatus}`,
       `Camera FPS / capture ms / hand inference ms / face inference ms / draw ms: ${performanceMetrics.cameraFps} / ${performanceMetrics.frameCaptureMs.toFixed(1)} / ${performanceMetrics.handInferenceMs.toFixed(1)} / ${performanceMetrics.faceInferenceMs.toFixed(1)} / ${performanceMetrics.drawMs.toFixed(1)}`,
       `Tracking mode / delegate: ${trackingMode} / ${delegate ?? "not started"}`,
       `Browser and camera: ${browser} / ${camera}`,
@@ -718,32 +774,33 @@ export function Stage() {
       <canvas className="ink-canvas" ref={inkCanvasRef} aria-label="Air writing canvas" />
       <canvas className="face-canvas" ref={faceCanvasRef} aria-hidden="true" />
       <canvas className="recording-canvas" ref={recordingCanvasRef} aria-hidden="true" />
-      {!running && (
-        <div className="stage__message">
-          <span className="stage__eyebrow">AIR MAGIC</span>
-          <h1>Your stage is ready</h1>
-          <p>Choose a mode and start your camera. Video and hand tracking stay on this device.</p>
-        </div>
-      )}
       <div className="stage__controls">
         <div className="stage__camera-row">
           <label className="sr-only" htmlFor="camera-select">Camera</label>
           <select id="camera-select" value={selectedDevice} onChange={(event) => void switchCamera(event.target.value)} disabled={devices.length === 0}>
             {devices.length === 0 ? <option value="">Camera picker</option> : devices.map((device) => <option key={device.deviceId} value={device.deviceId}>{device.label}</option>)}
           </select>
-          <button className="camera-button" type="button" onClick={() => running ? stop() : void start()}>
-            {running ? "Stop camera" : "Start camera"}
-          </button>
+          {running && <button className="camera-button" type="button" onClick={stop}>Stop camera</button>}
         </div>
         {cameraMessage && <p className="camera-error" role="alert">{cameraMessage}</p>}
       </div>
       <ModeSelector
         selectedMode={selectedMode}
-        awake={awake}
         muted={muted}
         visualStatus={ninjaStatus}
         onSelectMode={selectMode}
         onMuteChange={setMuted}
+      />
+      <EasyControlPanel
+        cameraRunning={running}
+        handDetected={handCount > 0}
+        awake={awake}
+        hold={holdStatus}
+        calibrationRemainingMs={calibrationRemainingMs}
+        calibrationStatus={calibrationStatus}
+        calibrationProfile={gestureCalibrationProfile}
+        onStartCamera={() => void start()}
+        onStartCalibration={startGestureCalibration}
       />
       <details className="stage-tools-menu">
         <summary className="stage-tools-menu__button">Tools</summary>

@@ -2,7 +2,8 @@ import type { TrackedHand } from "@/engine/tracking/smoother";
 import { CircleDetector } from "./circle-detector";
 import { classifyHandPose, distance, palmCenter, palmScale } from "./geometry";
 import { isThumbsUp } from "./thumbs-up";
-import type { GestureActivation, GestureName } from "./types";
+import type { GestureActivation, GestureHoldStatus, GestureName } from "./types";
+import type { GestureCalibrationProfile } from "./calibration";
 
 type HeldState = {
   name: GestureName;
@@ -19,7 +20,7 @@ export class GestureRecognizer {
   private states = new Map<string, HeldState>();
   private readonly circleDetector = new CircleDetector();
 
-  update(hands: readonly TrackedHand[], timestampMs: number): GestureActivation[] {
+  update(hands: readonly TrackedHand[], timestampMs: number, aspectRatio = 1, calibration?: GestureCalibrationProfile): GestureActivation[] {
     const candidates = new Set<string>();
     const circleEvents: GestureActivation[] = [];
 
@@ -28,9 +29,15 @@ export class GestureRecognizer {
       for (const state of this.states.values()) {
         if (state.active && state.handIndex === handIndex) activeForHand.add(state.name);
       }
-      const pose = isThumbsUp(hand, activeForHand.has("thumbs-up")) ? "thumbs-up" : classifyHandPose(hand, activeForHand);
+      const measuredScale = palmScale(hand, aspectRatio);
+      const handIsLargeEnough = !calibration || measuredScale >= calibration.handScale * 0.3;
+      const pose = !handIsLargeEnough
+        ? null
+        : isThumbsUp(hand, activeForHand.has("thumbs-up"), aspectRatio)
+          ? "thumbs-up"
+          : classifyHandPose(hand, activeForHand, aspectRatio, calibration);
       if (pose) candidates.add(this.key(pose, handIndex));
-      const circleDetected = this.circleDetector.update(handIndex, hand, timestampMs);
+      const circleDetected = this.circleDetector.update(handIndex, hand, timestampMs, aspectRatio);
       if (circleDetected && (pose === "point" || activeForHand.has("point"))) {
         circleEvents.push({ name: "circle", handIndex, heldMs: 0 });
       }
@@ -41,10 +48,11 @@ export class GestureRecognizer {
       const second = hands[1];
       if (first && second) {
         const active = this.states.get(this.key("two-palms-together", null))?.active ?? false;
-        const scale = (palmScale(first) + palmScale(second)) / 2;
-        const distanceBetween = distance(palmCenter(first), palmCenter(second));
+        const scale = (palmScale(first, aspectRatio) + palmScale(second, aspectRatio)) / 2;
+        const distanceBetween = distance(palmCenter(first), palmCenter(second), aspectRatio);
         const threshold = (active ? 1.25 : 0.94) * scale;
-        if (scale > 0 && distanceBetween <= threshold) candidates.add(this.key("two-palms-together", null));
+        const handSizesValid = !calibration || [first, second].every((hand) => palmScale(hand, aspectRatio) >= calibration.handScale * 0.3);
+        if (scale > 0 && handSizesValid && distanceBetween <= threshold) candidates.add(this.key("two-palms-together", null));
       }
     }
 
@@ -73,6 +81,21 @@ export class GestureRecognizer {
       .filter((state) => state.active)
       .map((state) => ({ name: state.name, handIndex: state.handIndex, heldMs: Math.max(0, timestampMs - state.startedAt) }));
     return [...active, ...circleEvents];
+  }
+
+  holdStatus(timestampMs: number): GestureHoldStatus | null {
+    const current = [...this.states.values()]
+      .filter((state) => state.absentSince === null)
+      .sort((first, second) => second.startedAt - first.startedAt)[0];
+    if (!current) return null;
+    const heldMs = Math.max(0, timestampMs - current.startedAt);
+    const targetMs = current.name === "thumbs-up" ? 600 : HOLD_MS;
+    return {
+      name: current.name,
+      handIndex: current.handIndex,
+      heldMs,
+      progress: Math.min(1, heldMs / targetMs),
+    };
   }
 
   reset(): void {

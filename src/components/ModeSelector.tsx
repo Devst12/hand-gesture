@@ -4,14 +4,13 @@ import type { AirMode } from "@/engine/modes/mode-store";
 
 type ModeSelectorProps = Readonly<{
   selectedMode: AirMode;
-  awake: boolean;
   muted: boolean;
   visualStatus: string;
   onSelectMode: (mode: AirMode) => void;
   onMuteChange: (muted: boolean) => void;
 }>;
 
-export function ModeSelector({ selectedMode, awake, muted, visualStatus, onSelectMode, onMuteChange }: ModeSelectorProps) {
+export function ModeSelector({ selectedMode, muted, visualStatus, onSelectMode, onMuteChange }: ModeSelectorProps) {
   const guide = selectedMode === "writing"
     ? "Pinch writes; open palm held for 1 second clears."
     : selectedMode === "ninja"
@@ -27,9 +26,6 @@ export function ModeSelector({ selectedMode, awake, muted, visualStatus, onSelec
         <button type="button" aria-pressed={selectedMode === "sorcerer"} onClick={() => onSelectMode("sorcerer")}>Sorcerer</button>
         <button type="button" aria-pressed={selectedMode === "storm"} onClick={() => onSelectMode("storm")}>Storm</button>
       </div>
-      <p className={`mode-selector__state${awake ? " mode-selector__state--awake" : ""}`} role="status">
-        {awake ? "Awake" : "Sleeping"}
-      </p>
       <details className="mode-selector__help">
         <summary aria-label="Mode help and sound settings">?</summary>
         <div className="mode-selector__help-panel">

@@ -8,8 +8,10 @@ describe("Stage", () => {
     const markup = renderToStaticMarkup(createElement(Stage));
 
     expect(markup).toContain("Air Magic camera stage");
-    expect(markup).toContain("Your stage is ready");
-    expect(markup).toContain("Start camera");
+    expect(markup).toContain("Bring your magic to life");
+    expect(markup).toContain("Allow camera and start");
+    expect(markup).toContain("Show one hand");
+    expect(markup).toContain("Hold thumbs-up");
     expect(markup).toContain("Performance and tracking");
     expect(markup).toContain("Run 4-mode benchmark");
     expect(markup).toContain('<details class="stage-tools-menu">');

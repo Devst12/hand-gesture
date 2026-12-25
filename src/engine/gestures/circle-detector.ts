@@ -7,7 +7,7 @@ type Trace = { points: TracePoint[]; lastEventMs: number; eventUntilMs: number }
 export class CircleDetector {
   private traces = new Map<number, Trace>();
 
-  update(handIndex: number, hand: TrackedHand, timestampMs: number): boolean {
+  update(handIndex: number, hand: TrackedHand, timestampMs: number, aspectRatio = 1): boolean {
     const tip = hand.landmarks[8];
     if (!tip) return false;
     let trace = this.traces.get(handIndex);
@@ -15,11 +15,11 @@ export class CircleDetector {
       trace = { points: [], lastEventMs: Number.NEGATIVE_INFINITY, eventUntilMs: Number.NEGATIVE_INFINITY };
       this.traces.set(handIndex, trace);
     }
-    trace.points.push({ x: tip.x, y: tip.y, timestampMs });
+    trace.points.push({ x: tip.x * aspectRatio, y: tip.y, timestampMs });
     trace.points = trace.points.filter((point) => timestampMs - point.timestampMs <= 1800).slice(-36);
     if (timestampMs < trace.eventUntilMs) return true;
     if (timestampMs - trace.lastEventMs < 700) return false;
-    if (!this.isCircle(trace.points, palmScale(hand))) return false;
+    if (!this.isCircle(trace.points, palmScale(hand, aspectRatio))) return false;
     trace.lastEventMs = timestampMs;
     trace.eventUntilMs = timestampMs + 350;
     trace.points = [];
@@ -44,7 +44,7 @@ export class CircleDetector {
     if (radius < scale * 0.48) return false;
     const spread = Math.sqrt(radii.reduce((sum, value) => sum + (value - radius) ** 2, 0) / radii.length);
     if (spread / radius > 0.48) return false;
-    if (distance({ ...first, z: 0 }, { ...last, z: 0 }) > radius * 0.62) return false;
+    if (distance({ x: first.x, y: first.y, z: 0 }, { x: last.x, y: last.y, z: 0 }) > radius * 0.62) return false;
 
     let winding = 0;
     for (let index = 1; index < points.length; index += 1) {
