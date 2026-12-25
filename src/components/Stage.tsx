@@ -23,6 +23,9 @@ import { useAirModeStore, type AirMode } from "@/engine/modes/mode-store";
 import { WakeGestureController } from "@/engine/modes/mode-controller";
 import { ModeSounds } from "@/engine/modes/mode-sounds";
 import { ModeSelector } from "./ModeSelector";
+import { RecordingControls } from "./RecordingControls";
+import { ClipRecorder } from "@/engine/recording/clip-recorder";
+import { QualityController, type EffectiveQuality, type QualityMode } from "@/engine/quality/quality-controller";
 
 const CONNECTIONS: readonly (readonly [number, number])[] = [
   [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
@@ -37,6 +40,7 @@ export function Stage() {
   const ninjaCanvasRef = useRef<HTMLCanvasElement>(null);
   const sorcererCanvasRef = useRef<HTMLCanvasElement>(null);
   const stormCanvasRef = useRef<HTMLCanvasElement>(null);
+  const recordingCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const controllerRef = useRef<HandTrackingController | null>(null);
@@ -52,6 +56,9 @@ export function Stage() {
   const sorcererRendererRef = useRef<SorcererRenderer | null>(null);
   const stormEffectRef = useRef(new StormModeEffect());
   const stormRendererRef = useRef<StormRenderer | null>(null);
+  const clipRecorderRef = useRef<ClipRecorder | null>(null);
+  const clipRecordingRef = useRef(false);
+  const qualityControllerRef = useRef(new QualityController());
   const wakeGestureRef = useRef(new WakeGestureController());
   const modeSoundsRef = useRef(new ModeSounds());
   const handsRef = useRef<TrackedHand[]>([]);
@@ -63,6 +70,10 @@ export function Stage() {
   const [cameraMessage, setCameraMessage] = useState("");
   const [trackingStatus, setTrackingStatus] = useState("Camera is off. Start it when you are ready.");
   const [renderFps, setRenderFps] = useState(0);
+  const [qualityMode, setQualityModeState] = useState<QualityMode>("auto");
+  const [effectiveQuality, setEffectiveQuality] = useState<EffectiveQuality>("balanced");
+  const [clipRecording, setClipRecording] = useState(false);
+  const [clipStatus, setClipStatus] = useState("");
   const [trackingFps, setTrackingFps] = useState(0);
   const [handCount, setHandCount] = useState(0);
   const [copyStatus, setCopyStatus] = useState("");
@@ -84,12 +95,26 @@ export function Stage() {
   const awake = useAirModeStore((state) => state.awake);
   const muted = useAirModeStore((state) => state.muted);
 
+  useEffect(() => {
+    const recorder = new ClipRecorder((state) => {
+      clipRecordingRef.current = state.recording;
+      setClipRecording(state.recording);
+      setClipStatus(state.status);
+    });
+    clipRecorderRef.current = recorder;
+    return () => {
+      recorder.dispose();
+      if (clipRecorderRef.current === recorder) clipRecorderRef.current = null;
+    };
+  }, []);
+
   const stop = () => {
     startIdRef.current += 1;
     if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
     animationRef.current = null;
     controllerRef.current?.close();
     controllerRef.current = null;
+    clipRecorderRef.current?.stop();
     releaseCamera(streamRef.current);
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
@@ -165,6 +190,7 @@ export function Stage() {
   const startLoop = () => {
     const video = videoRef.current;
     const canvas = canvasRef.current;
+    const recordingCanvas = recordingCanvasRef.current;
     const ninjaCanvas = ninjaCanvasRef.current;
     const sorcererCanvas = sorcererCanvasRef.current;
     const stormCanvas = stormCanvasRef.current;
@@ -198,6 +224,7 @@ export function Stage() {
       setTrackingStatus("Could not create the landmark canvas.");
       return;
     }
+    const recordingContext = recordingCanvas?.getContext("2d");
     const counters = metricsRef.current;
     counters.lastTrackTime = 0;
     let metricsStart = performance.now();
@@ -274,13 +301,47 @@ export function Stage() {
         stageRef.current?.style.setProperty("--storm-shake-y", "0px");
       }
 
+      if (clipRecordingRef.current && recordingCanvas && recordingContext && video.videoWidth > 0 && video.videoHeight > 0) {
+        const captureWidth = Math.max(1, Math.min(1280, Math.round(box.width)));
+        const captureHeight = Math.max(1, Math.round(captureWidth * box.height / Math.max(1, box.width)));
+        if (recordingCanvas.width !== captureWidth || recordingCanvas.height !== captureHeight) {
+          recordingCanvas.width = captureWidth;
+          recordingCanvas.height = captureHeight;
+        }
+        recordingContext.clearRect(0, 0, captureWidth, captureHeight);
+        const videoScale = Math.max(captureWidth / video.videoWidth, captureHeight / video.videoHeight);
+        const videoWidth = video.videoWidth * videoScale;
+        const videoHeight = video.videoHeight * videoScale;
+        recordingContext.save();
+        recordingContext.translate(captureWidth, 0);
+        recordingContext.scale(-1, 1);
+        recordingContext.drawImage(video, (captureWidth - videoWidth) / 2, (captureHeight - videoHeight) / 2, videoWidth, videoHeight);
+        recordingContext.drawImage(canvas, 0, 0, captureWidth, captureHeight);
+        recordingContext.restore();
+        const selected = useAirModeStore.getState().selectedMode;
+        const effectCanvas = selected === "ninja" ? ninjaCanvasRef.current : selected === "sorcerer" ? sorcererCanvasRef.current : selected === "storm" ? stormCanvasRef.current : null;
+        if (effectCanvas) recordingContext.drawImage(effectCanvas, 0, 0, captureWidth, captureHeight);
+        const inkCanvas = inkCanvasRef.current;
+        if (inkCanvas) {
+          recordingContext.save();
+          recordingContext.translate(captureWidth, 0);
+          recordingContext.scale(-1, 1);
+          recordingContext.drawImage(inkCanvas, 0, 0, captureWidth, captureHeight);
+          recordingContext.restore();
+        }
+      }
+
       if (time - counters.lastTrackTime >= 30) {
         counters.lastTrackTime = time;
         void controllerRef.current?.detect(video, time);
       }
       if (time - metricsStart >= 500) {
         const elapsed = (time - metricsStart) / 1000;
-        setRenderFps(Math.round((counters.render - lastRenderCount) / elapsed));
+        const measuredRenderFps = Math.round((counters.render - lastRenderCount) / elapsed);
+        setRenderFps(measuredRenderFps);
+        const measuredQuality = qualityControllerRef.current.observe(measuredRenderFps, time);
+        setEffectiveQuality(measuredQuality);
+        ninjaEffectRef.current.setParticleLimit(qualityControllerRef.current.particleLimit);
         setTrackingFps(Math.round((counters.tracking - lastTrackingCount) / elapsed));
         setHandCount(handsRef.current.length);
         setActiveGestures(gesturesRef.current.map((gesture) => gesture.name.replaceAll("-", " ")).join(", "));
@@ -373,11 +434,11 @@ export function Stage() {
     const browser = navigator.userAgent;
     const camera = devices.find((device) => device.deviceId === selectedDevice)?.label ?? "Default camera";
     const report = [
-      "Phase: 5",
+      "Phase: 8",
       `Render FPS / tracking FPS: ${renderFps} / ${trackingFps}`,
       `Browser and camera: ${browser} / ${camera}`,
       "Light (bright / dim): Not recorded",
-      `Checklist passed: Camera ${running ? "started" : "off"}; mode ${selectedMode}, ${awake ? "awake" : "sleeping"}; ${handCount} hand(s) currently tracked; active signs: ${activeGestures || "none"}; ${trackingStatus}`,
+      `Checklist passed: Camera ${running ? "started" : "off"}; mode ${selectedMode}, ${awake ? "awake" : "sleeping"}; quality ${qualityMode} (${effectiveQuality}); clip ${clipRecording ? "recording" : clipStatus || "idle"}; ${handCount} hand(s) currently tracked; active signs: ${activeGestures || "none"}; ${trackingStatus}`,
       "Failed (what I did, what happened):",
       "Screenshot or clip:",
     ].join("\n");
@@ -413,6 +474,30 @@ export function Stage() {
     useAirModeStore.getState().setMuted(value);
     modeSoundsRef.current.setMuted(value);
     if (!value) void modeSoundsRef.current.unlock().catch(() => undefined);
+  };
+
+  const changeQuality = (mode: QualityMode) => {
+    const effective = qualityControllerRef.current.setMode(mode);
+    setQualityModeState(mode);
+    setEffectiveQuality(effective);
+    ninjaEffectRef.current.setParticleLimit(qualityControllerRef.current.particleLimit);
+  };
+
+  const startClipRecording = () => {
+    const canvas = recordingCanvasRef.current;
+    if (!running || !canvas) {
+      setClipStatus("Start the camera before recording a clip.");
+      return;
+    }
+    if (!canvas.getContext("2d")) {
+      setClipStatus("The stage capture canvas is unavailable in this browser.");
+      return;
+    }
+    try {
+      clipRecorderRef.current?.start(canvas);
+    } catch (error) {
+      setClipStatus(error instanceof Error ? error.message : "Could not start clip recording.");
+    }
   };
 
   const undoInk = () => {
@@ -487,11 +572,12 @@ export function Stage() {
       <canvas className="sorcerer-canvas" ref={sorcererCanvasRef} aria-hidden="true" />
       <canvas className="storm-canvas" ref={stormCanvasRef} aria-hidden="true" />
       <canvas className="ink-canvas" ref={inkCanvasRef} aria-label="Air writing canvas" />
+      <canvas className="recording-canvas" ref={recordingCanvasRef} aria-hidden="true" />
       {!running && (
         <div className="stage__message">
           <span className="stage__eyebrow">AIR MAGIC</span>
           <h1>Your stage is ready</h1>
-          <p>Start your camera to see your hands tracked in this browser.</p>
+          <p>Choose a mode and start your camera. Video and hand tracking stay on this device.</p>
         </div>
       )}
       <div className="stage__controls">
@@ -506,43 +592,6 @@ export function Stage() {
         </div>
         {cameraMessage && <p className="camera-error" role="alert">{cameraMessage}</p>}
       </div>
-      <Hud
-        renderFps={renderFps}
-        trackingFps={trackingFps}
-        handCount={handCount}
-        trackingStatus={trackingStatus}
-        onCopyReport={() => void copyReport()}
-        copyStatus={copyStatus}
-      />
-      <GestureRecorder
-        recording={sampleRecording}
-        frameCount={sampleFrameCount}
-        savedCount={savedSampleCount}
-        status={sampleStatus}
-        activeGestures={activeGestures}
-        cameraRunning={running}
-        onStart={startSampleRecording}
-        onFinish={finishSampleRecording}
-        onDownload={downloadSamples}
-      />
-      <Toolbar
-        color={inkColor}
-        thickness={inkThickness}
-        glow={inkGlow}
-        includeCamera={includeCamera}
-        canUndo={canUndoInk}
-        canRedo={canRedoInk}
-        penDown={penDown}
-        saveStatus={saveStatus}
-        onColorChange={(color) => applyInkSettings({ color, thickness: inkThickness, glow: inkGlow })}
-        onThicknessChange={(thickness) => applyInkSettings({ color: inkColor, thickness, glow: inkGlow })}
-        onGlowChange={(glow) => applyInkSettings({ color: inkColor, thickness: inkThickness, glow })}
-        onIncludeCameraChange={setIncludeCamera}
-        onUndo={undoInk}
-        onRedo={redoInk}
-        onClear={clearInk}
-        onSave={() => void saveInk()}
-      />
       <ModeSelector
         selectedMode={selectedMode}
         awake={awake}
@@ -551,7 +600,68 @@ export function Stage() {
         onSelectMode={selectMode}
         onMuteChange={setMuted}
       />
-      <span className="stage__privacy">Video stays on this device.</span>
+      <details className="stage-tools-menu">
+        <summary className="stage-tools-menu__button">Tools</summary>
+        <div className="stage-tools-menu__panel">
+          <details className="stage-tools-menu__group">
+            <summary>Recording and quality</summary>
+            <RecordingControls
+              cameraRunning={running}
+              recording={clipRecording}
+              status={clipStatus}
+              quality={qualityMode}
+              effectiveQuality={effectiveQuality}
+              onStartRecording={startClipRecording}
+              onStopRecording={() => clipRecorderRef.current?.stop()}
+              onQualityChange={changeQuality}
+            />
+          </details>
+          <details className="stage-tools-menu__group">
+            <summary>Writing tools</summary>
+            <Toolbar
+              color={inkColor}
+              thickness={inkThickness}
+              glow={inkGlow}
+              includeCamera={includeCamera}
+              canUndo={canUndoInk}
+              canRedo={canRedoInk}
+              penDown={penDown}
+              saveStatus={saveStatus}
+              onColorChange={(color) => applyInkSettings({ color, thickness: inkThickness, glow: inkGlow })}
+              onThicknessChange={(thickness) => applyInkSettings({ color: inkColor, thickness, glow: inkGlow })}
+              onGlowChange={(glow) => applyInkSettings({ color: inkColor, thickness: inkThickness, glow })}
+              onIncludeCameraChange={setIncludeCamera}
+              onUndo={undoInk}
+              onRedo={redoInk}
+              onClear={clearInk}
+              onSave={() => void saveInk()}
+            />
+          </details>
+          <details className="stage-tools-menu__group">
+            <summary>Gesture samples</summary>
+            <GestureRecorder
+              recording={sampleRecording}
+              frameCount={sampleFrameCount}
+              savedCount={savedSampleCount}
+              status={sampleStatus}
+              activeGestures={activeGestures}
+              cameraRunning={running}
+              onStart={startSampleRecording}
+              onFinish={finishSampleRecording}
+              onDownload={downloadSamples}
+            />
+          </details>
+        </div>
+      </details>
+      <Hud
+        renderFps={renderFps}
+        trackingFps={trackingFps}
+        handCount={handCount}
+        trackingStatus={trackingStatus}
+        onCopyReport={() => void copyReport()}
+        copyStatus={copyStatus}
+      />
+      <span className="stage__privacy">Camera and tracking stay on this device. Clips save locally when you record.</span>
     </section>
   );
 }

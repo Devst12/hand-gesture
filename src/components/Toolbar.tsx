@@ -40,7 +40,7 @@ export function Toolbar({
   onSave,
 }: ToolbarProps) {
   return (
-    <section className="drawing-toolbar" aria-label="Air writing tools">
+    <section className="drawing-toolbar drawing-toolbar--drawer" aria-label="Air writing tools">
       <div className="drawing-toolbar__heading">
         <span className="drawing-toolbar__title">AIR INK</span>
         <span className={`drawing-toolbar__pen${penDown ? " drawing-toolbar__pen--down" : ""}`}><i />{penDown ? "PEN DOWN" : "PINCH TO WRITE"}</span>

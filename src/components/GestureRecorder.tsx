@@ -30,7 +30,7 @@ const LABELS: Record<GestureName, string> = {
 export function GestureRecorder({ recording, frameCount, savedCount, status, activeGestures, cameraRunning, onStart, onFinish, onDownload }: GestureRecorderProps) {
   const [label, setLabel] = useState<GestureName>(GESTURE_NAMES[0]);
   return (
-    <section className="gesture-recorder" aria-label="Gesture sample recorder">
+    <section className="gesture-recorder gesture-recorder--drawer" aria-label="Gesture sample recorder">
       <div className="gesture-recorder__heading">
         <span className="gesture-recorder__eyebrow">GESTURE LAB</span>
         <span className="gesture-recorder__count">{savedCount} saved</span>

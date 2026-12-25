@@ -11,15 +11,18 @@ type HudProps = Readonly<{
 
 export function Hud({ renderFps, trackingFps, handCount, trackingStatus, onCopyReport, copyStatus }: HudProps) {
   return (
-    <aside className="hud" aria-label="Tracking debug information">
-      <div className="hud__readouts">
-        <div><span>RENDER</span><strong>{renderFps} <small>FPS</small></strong></div>
-        <div><span>TRACKING</span><strong>{trackingFps} <small>FPS</small></strong></div>
-        <div><span>HANDS</span><strong>{handCount} <small>/ 2</small></strong></div>
+    <details className="hud" aria-label="Tracking debug information">
+      <summary className="hud__summary"><strong>{renderFps} FPS</strong><span>render</span><span>{trackingFps} tracking</span><span>{handCount} hands</span></summary>
+      <div className="hud__details">
+        <div className="hud__readouts">
+          <div><span>RENDER</span><strong>{renderFps} <small>FPS</small></strong></div>
+          <div><span>TRACKING</span><strong>{trackingFps} <small>FPS</small></strong></div>
+          <div><span>HANDS</span><strong>{handCount} <small>/ 2</small></strong></div>
+        </div>
+        <p className="hud__status" role="status">{trackingStatus}</p>
+        <button className="copy-report" type="button" onClick={onCopyReport}>Copy test report</button>
+        {copyStatus && <span className="copy-status" role="status">{copyStatus}</span>}
       </div>
-      <p className="hud__status" role="status">{trackingStatus}</p>
-      <button className="copy-report" type="button" onClick={onCopyReport}>Copy test report</button>
-      {copyStatus && <span className="copy-status" role="status">{copyStatus}</span>}
-    </aside>
+    </details>
   );
 }

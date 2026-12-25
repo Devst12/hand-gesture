@@ -43,6 +43,12 @@ export class NinjaModeEffect {
   private particles: Particle[] = [];
   private hit: { x: number; y: number; life: number } | null = null;
   private lastStepMs: number | null = null;
+  private particleLimit = 24;
+
+  setParticleLimit(limit: number): void {
+    this.particleLimit = Math.max(0, Math.min(40, Math.floor(limit)));
+    if (this.particles.length > this.particleLimit) this.particles.length = this.particleLimit;
+  }
 
   update(hands: readonly TrackedHand[], gestures: readonly GestureActivation[], timestampMs: number): void {
     const openPalm = gestures.find((gesture) => gesture.name === "open-palm" && gesture.handIndex !== null);
@@ -164,7 +170,7 @@ export class NinjaModeEffect {
 
   private createImpact(x: number, y: number): void {
     this.hit = { x, y, life: FLASH_LIFE };
-    this.particles = Array.from({ length: 24 }, () => {
+    this.particles = Array.from({ length: this.particleLimit }, () => {
       const angle = Math.random() * Math.PI * 2;
       const speed = 0.18 + Math.random() * 0.62;
       const life = 0.28 + Math.random() * 0.42;
