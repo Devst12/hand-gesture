@@ -1,6 +1,7 @@
 import type { TrackedHand } from "@/engine/tracking/smoother";
 import { CircleDetector } from "./circle-detector";
 import { classifyHandPose, distance, palmCenter, palmScale } from "./geometry";
+import { isThumbsUp } from "./thumbs-up";
 import type { GestureActivation, GestureName } from "./types";
 
 type HeldState = {
@@ -27,7 +28,7 @@ export class GestureRecognizer {
       for (const state of this.states.values()) {
         if (state.active && state.handIndex === handIndex) activeForHand.add(state.name);
       }
-      const pose = classifyHandPose(hand, activeForHand);
+      const pose = isThumbsUp(hand, activeForHand.has("thumbs-up")) ? "thumbs-up" : classifyHandPose(hand, activeForHand);
       if (pose) candidates.add(this.key(pose, handIndex));
       const circleDetected = this.circleDetector.update(handIndex, hand, timestampMs);
       if (circleDetected && (pose === "point" || activeForHand.has("point"))) {

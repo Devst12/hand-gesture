@@ -3,6 +3,7 @@ import { classifyHandPose } from "../src/engine/gestures/geometry";
 import { GestureRecognizer } from "../src/engine/gestures/gesture-recognizer";
 import { CircleDetector } from "../src/engine/gestures/circle-detector";
 import { GestureSampleRecorder } from "../src/engine/gestures/sample-recorder";
+import { isThumbsUp } from "../src/engine/gestures/thumbs-up";
 import { circleTraceHand, handSamples, shiftedOpenPalm } from "./fixtures/hand-samples";
 
 describe("saved hand landmark samples", () => {
@@ -20,6 +21,13 @@ describe("saved hand landmark samples", () => {
   it("uses wider off-thresholds for a held pinch", () => {
     expect(classifyHandPose(handSamples.mediumPinch)).not.toBe("pinch");
     expect(classifyHandPose(handSamples.mediumPinch, new Set(["pinch"]))).toBe("pinch");
+  });
+
+  it("recognizes the dedicated thumbs-up wake gesture", () => {
+    expect(isThumbsUp(handSamples.thumbsUp, false)).toBe(true);
+    const recognizer = new GestureRecognizer();
+    recognizer.update([handSamples.thumbsUp], 0);
+    expect(recognizer.update([handSamples.thumbsUp], 160).map((gesture) => gesture.name)).toContain("thumbs-up");
   });
 });
 

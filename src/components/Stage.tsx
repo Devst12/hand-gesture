@@ -15,6 +15,14 @@ import { DrawingEngine, type InkSettings } from "@/engine/draw/drawing-engine";
 import { downloadDrawingPng } from "@/engine/draw/png-export";
 import { NinjaModeEffect } from "@/engine/effects/ninja/ninja-mode";
 import { NinjaRenderer } from "@/engine/effects/ninja/ninja-renderer";
+import { SorcererModeEffect } from "@/engine/effects/sorcerer/sorcerer-mode";
+import { SorcererRenderer } from "@/engine/effects/sorcerer/sorcerer-renderer";
+import { StormModeEffect } from "@/engine/effects/storm/storm-mode";
+import { StormRenderer } from "@/engine/effects/storm/storm-renderer";
+import { useAirModeStore, type AirMode } from "@/engine/modes/mode-store";
+import { WakeGestureController } from "@/engine/modes/mode-controller";
+import { ModeSounds } from "@/engine/modes/mode-sounds";
+import { ModeSelector } from "./ModeSelector";
 
 const CONNECTIONS: readonly (readonly [number, number])[] = [
   [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
@@ -27,6 +35,9 @@ export function Stage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const inkCanvasRef = useRef<HTMLCanvasElement>(null);
   const ninjaCanvasRef = useRef<HTMLCanvasElement>(null);
+  const sorcererCanvasRef = useRef<HTMLCanvasElement>(null);
+  const stormCanvasRef = useRef<HTMLCanvasElement>(null);
+  const stageRef = useRef<HTMLElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const controllerRef = useRef<HandTrackingController | null>(null);
   const animationRef = useRef<number | null>(null);
@@ -37,6 +48,12 @@ export function Stage() {
   const drawingEngineRef = useRef(new DrawingEngine());
   const ninjaEffectRef = useRef(new NinjaModeEffect());
   const ninjaRendererRef = useRef<NinjaRenderer | null>(null);
+  const sorcererEffectRef = useRef(new SorcererModeEffect());
+  const sorcererRendererRef = useRef<SorcererRenderer | null>(null);
+  const stormEffectRef = useRef(new StormModeEffect());
+  const stormRendererRef = useRef<StormRenderer | null>(null);
+  const wakeGestureRef = useRef(new WakeGestureController());
+  const modeSoundsRef = useRef(new ModeSounds());
   const handsRef = useRef<TrackedHand[]>([]);
   const gesturesRef = useRef<GestureActivation[]>([]);
   const metricsRef = useRef({ render: 0, tracking: 0, lastTrackTime: 0 });
@@ -63,6 +80,9 @@ export function Stage() {
   const [penDown, setPenDown] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
   const [ninjaStatus, setNinjaStatus] = useState("");
+  const selectedMode = useAirModeStore((state) => state.selectedMode);
+  const awake = useAirModeStore((state) => state.awake);
+  const muted = useAirModeStore((state) => state.muted);
 
   const stop = () => {
     startIdRef.current += 1;
@@ -76,6 +96,12 @@ export function Stage() {
     handsRef.current = [];
     drawingEngineRef.current.endStroke();
     ninjaEffectRef.current.reset();
+    sorcererEffectRef.current.reset();
+    stormEffectRef.current.reset();
+    stageRef.current?.style.setProperty("--storm-shake-x", "0px");
+    stageRef.current?.style.setProperty("--storm-shake-y", "0px");
+    wakeGestureRef.current.reset();
+    useAirModeStore.getState().setAwake(false);
     smootherRef.current.reset();
     recognizerRef.current.reset();
     if (sampleRecorderRef.current.recording) sampleRecorderRef.current.finish();
@@ -101,14 +127,38 @@ export function Stage() {
     controllerRef.current?.close();
     ninjaRendererRef.current?.dispose();
     ninjaRendererRef.current = null;
+    sorcererRendererRef.current?.dispose();
+    sorcererRendererRef.current = null;
+    stormRendererRef.current?.dispose();
+    stormRendererRef.current = null;
+    void modeSoundsRef.current.dispose();
     releaseCamera(streamRef.current);
   }, []);
 
   const updateHands = (hands: readonly RawHand[], timestampMs: number) => {
     handsRef.current = smootherRef.current.smooth(hands, timestampMs);
     gesturesRef.current = recognizerRef.current.update(handsRef.current, timestampMs);
-    drawingEngineRef.current.update(hands, gesturesRef.current, timestampMs);
-    ninjaEffectRef.current.update(handsRef.current, gesturesRef.current, timestampMs);
+    const mode = useAirModeStore.getState();
+    const wakeAction = wakeGestureRef.current.update(gesturesRef.current, mode.awake);
+    if (wakeAction) {
+      mode.setAwake(wakeAction === "wake");
+      modeSoundsRef.current.play(wakeAction);
+      if (wakeAction === "sleep") {
+        drawingEngineRef.current.endStroke();
+        ninjaEffectRef.current.reset();
+        sorcererEffectRef.current.reset();
+      sorcererEffectRef.current.reset();
+        stormEffectRef.current.reset();
+        stageRef.current?.style.setProperty("--storm-shake-x", "0px");
+        stageRef.current?.style.setProperty("--storm-shake-y", "0px");
+      }
+    }
+    const currentMode = useAirModeStore.getState();
+    const modeGestures = currentMode.awake ? gesturesRef.current : [];
+    drawingEngineRef.current.update(hands, currentMode.selectedMode === "writing" ? modeGestures : [], timestampMs);
+    ninjaEffectRef.current.update(handsRef.current, currentMode.selectedMode === "ninja" ? modeGestures : [], timestampMs);
+    sorcererEffectRef.current.update(handsRef.current, currentMode.selectedMode === "sorcerer" ? modeGestures : [], timestampMs);
+    stormEffectRef.current.update(handsRef.current, modeGestures, timestampMs, currentMode.selectedMode === "storm" && currentMode.awake);
     sampleRecorderRef.current.push(handsRef.current, timestampMs);
     metricsRef.current.tracking += 1;
   };
@@ -117,10 +167,28 @@ export function Stage() {
     const video = videoRef.current;
     const canvas = canvasRef.current;
     const ninjaCanvas = ninjaCanvasRef.current;
-    if (!video || !canvas || !ninjaCanvas) return;
+    const sorcererCanvas = sorcererCanvasRef.current;
+    const stormCanvas = stormCanvasRef.current;
+    if (!video || !canvas || !ninjaCanvas || !sorcererCanvas || !stormCanvas) return;
     if (!ninjaRendererRef.current) {
       try {
         ninjaRendererRef.current = new NinjaRenderer(ninjaCanvas);
+        setNinjaStatus("");
+      } catch {
+        setNinjaStatus("WebGL effects are unavailable in this browser.");
+      }
+    }
+    if (!sorcererRendererRef.current) {
+      try {
+        sorcererRendererRef.current = new SorcererRenderer(sorcererCanvas);
+        setNinjaStatus("");
+      } catch {
+        setNinjaStatus("WebGL effects are unavailable in this browser.");
+      }
+    }
+    if (!stormRendererRef.current) {
+      try {
+        stormRendererRef.current = new StormRenderer(stormCanvas);
         setNinjaStatus("");
       } catch {
         setNinjaStatus("WebGL effects are unavailable in this browser.");
@@ -192,7 +260,20 @@ export function Stage() {
       }
 
       ninjaEffectRef.current.step(time);
-      ninjaRendererRef.current?.render(ninjaEffectRef.current.snapshot(), box.width, box.height, time);
+      const selectedVisualMode = useAirModeStore.getState().selectedMode;
+      if (selectedVisualMode === "ninja") {
+        ninjaRendererRef.current?.render(ninjaEffectRef.current.snapshot(), box.width, box.height, time);
+      } else if (selectedVisualMode === "sorcerer") {
+        sorcererRendererRef.current?.render(sorcererEffectRef.current.snapshot(time), box.width, box.height, time);
+      } else if (selectedVisualMode === "storm") {
+        const stormSnapshot = stormEffectRef.current.snapshot(time);
+        stormRendererRef.current?.render(stormSnapshot, box.width, box.height, time);
+        stageRef.current?.style.setProperty("--storm-shake-x", `${stormSnapshot.shakeX}px`);
+        stageRef.current?.style.setProperty("--storm-shake-y", `${stormSnapshot.shakeY}px`);
+      } else {
+        stageRef.current?.style.setProperty("--storm-shake-x", "0px");
+        stageRef.current?.style.setProperty("--storm-shake-y", "0px");
+      }
 
       if (time - counters.lastTrackTime >= 30) {
         counters.lastTrackTime = time;
@@ -222,6 +303,8 @@ export function Stage() {
 
   const start = async () => {
     const startId = ++startIdRef.current;
+    modeSoundsRef.current.setMuted(useAirModeStore.getState().muted);
+    void modeSoundsRef.current.unlock().catch(() => undefined);
     setCameraMessage("");
     setTrackingStatus("Requesting camera access…");
     try {
@@ -291,11 +374,11 @@ export function Stage() {
     const browser = navigator.userAgent;
     const camera = devices.find((device) => device.deviceId === selectedDevice)?.label ?? "Default camera";
     const report = [
-      "Phase: 3",
+      "Phase: 5",
       `Render FPS / tracking FPS: ${renderFps} / ${trackingFps}`,
       `Browser and camera: ${browser} / ${camera}`,
       "Light (bright / dim): Not recorded",
-      `Checklist passed: Camera ${running ? "started" : "off"}; ${handCount} hand(s) currently tracked; active signs: ${activeGestures || "none"}; ${trackingStatus}`,
+      `Checklist passed: Camera ${running ? "started" : "off"}; mode ${selectedMode}, ${awake ? "awake" : "sleeping"}; ${handCount} hand(s) currently tracked; active signs: ${activeGestures || "none"}; ${trackingStatus}`,
       "Failed (what I did, what happened):",
       "Screenshot or clip:",
     ].join("\n");
@@ -312,6 +395,25 @@ export function Stage() {
     setInkColor(settings.color);
     setInkThickness(settings.thickness);
     setInkGlow(settings.glow);
+  };
+
+  const selectMode = (mode: AirMode) => {
+    const state = useAirModeStore.getState();
+    if (state.selectedMode === mode) return;
+    state.selectMode(mode);
+    drawingEngineRef.current.endStroke();
+    ninjaEffectRef.current.reset();
+    sorcererEffectRef.current.reset();
+    stormEffectRef.current.reset();
+    stageRef.current?.style.setProperty("--storm-shake-x", "0px");
+    stageRef.current?.style.setProperty("--storm-shake-y", "0px");
+    modeSoundsRef.current.play("switch");
+  };
+
+  const setMuted = (value: boolean) => {
+    useAirModeStore.getState().setMuted(value);
+    modeSoundsRef.current.setMuted(value);
+    if (!value) void modeSoundsRef.current.unlock().catch(() => undefined);
   };
 
   const undoInk = () => {
@@ -379,14 +481,16 @@ export function Stage() {
   };
 
   return (
-    <section className={`stage${running ? " stage--live" : ""}`} aria-label="Air Magic camera stage">
+    <section ref={stageRef} className={`stage${running ? " stage--live" : ""}`} aria-label="Air Magic camera stage">
       <video className="stage__video" ref={videoRef} playsInline muted aria-label="Mirrored camera preview" />
       <canvas className="stage__canvas" ref={canvasRef} aria-hidden="true" />
       <canvas className="ninja-canvas" ref={ninjaCanvasRef} aria-hidden="true" />
+      <canvas className="sorcerer-canvas" ref={sorcererCanvasRef} aria-hidden="true" />
+      <canvas className="storm-canvas" ref={stormCanvasRef} aria-hidden="true" />
       <canvas className="ink-canvas" ref={inkCanvasRef} aria-label="Air writing canvas" />
       {!running && (
         <div className="stage__message">
-          <span className="stage__eyebrow">AIR MAGIC · PHASE 1</span>
+          <span className="stage__eyebrow">AIR MAGIC</span>
           <h1>Your stage is ready</h1>
           <p>Start your camera to see your hands tracked in this browser.</p>
         </div>
@@ -440,7 +544,14 @@ export function Stage() {
         onClear={clearInk}
         onSave={() => void saveInk()}
       />
-      <span className="ninja-guide">Open palm charges · flick to throw · two hands add wind blades{ninjaStatus ? ` · ${ninjaStatus}` : ""}</span>
+      <ModeSelector
+        selectedMode={selectedMode}
+        awake={awake}
+        muted={muted}
+        visualStatus={ninjaStatus}
+        onSelectMode={selectMode}
+        onMuteChange={setMuted}
+      />
       <span className="stage__privacy">Video stays on this device.</span>
     </section>
   );

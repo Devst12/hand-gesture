@@ -7,6 +7,7 @@ export const GESTURE_NAMES = [
   "horns",
   "two-palms-together",
   "circle",
+  "thumbs-up",
 ] as const;
 
 export type GestureName = (typeof GESTURE_NAMES)[number];

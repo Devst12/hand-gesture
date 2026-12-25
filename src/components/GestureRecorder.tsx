@@ -24,6 +24,7 @@ const LABELS: Record<GestureName, string> = {
   horns: "Horns",
   "two-palms-together": "Two palms together",
   circle: "Index finger circle",
+  "thumbs-up": "Thumbs-up wake",
 };
 
 export function GestureRecorder({ recording, frameCount, savedCount, status, activeGestures, cameraRunning, onStart, onFinish, onDownload }: GestureRecorderProps) {

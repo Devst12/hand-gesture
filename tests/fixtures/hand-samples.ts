@@ -50,6 +50,7 @@ export const handSamples = {
   point: makePose(["index"], true),
   twoFingers: makePose(["index", "middle"], true),
   horns: makePose(["index", "pinky"], true),
+  thumbsUp: makePose([], true),
 };
 
 export function shiftedOpenPalm(xOffset: number): TrackedHand {
