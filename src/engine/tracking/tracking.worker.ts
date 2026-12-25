@@ -10,7 +10,7 @@ type WorkerScope = {
 const workerScope: WorkerScope = self as unknown as WorkerScope;
 let landmarker: HandLandmarker | null = null;
 
-async function createLandmarker(): Promise<{ landmarker: HandLandmarker; delegate: "GPU" | "CPU" }> {
+async function createLandmarker(delegate: "GPU" | "CPU"): Promise<{ landmarker: HandLandmarker; delegate: "GPU" | "CPU" }> {
   const fileset = await FilesetResolver.forVisionTasks("/mediapipe/wasm");
   const sharedOptions = {
     baseOptions: { modelAssetPath: "/mediapipe/hand_landmarker.task" },
@@ -18,6 +18,15 @@ async function createLandmarker(): Promise<{ landmarker: HandLandmarker; delegat
     numHands: 2,
   };
 
+  if (delegate === "CPU") {
+    return {
+      landmarker: await HandLandmarker.createFromOptions(fileset, {
+        ...sharedOptions,
+        baseOptions: { ...sharedOptions.baseOptions, delegate: "CPU" },
+      }),
+      delegate: "CPU",
+    };
+  }
   try {
     return {
       landmarker: await HandLandmarker.createFromOptions(fileset, {
@@ -41,7 +50,7 @@ workerScope.onmessage = async (event: MessageEvent<TrackingWorkerRequest>) => {
   const message = event.data;
   try {
     if (message.type === "init") {
-      const created = await createLandmarker();
+      const created = await createLandmarker(message.delegate);
       landmarker = created.landmarker;
       workerScope.postMessage({ type: "ready", delegate: created.delegate } satisfies TrackingWorkerResponse);
       return;
@@ -52,13 +61,15 @@ workerScope.onmessage = async (event: MessageEvent<TrackingWorkerRequest>) => {
     }
 
     try {
+      const inferenceStart = performance.now();
       const result = landmarker.detectForVideo(message.bitmap, message.timestampMs);
+      const inferenceMs = performance.now() - inferenceStart;
       const hands = result.landmarks.map((landmarks, index) => ({
         landmarks: landmarks.map(({ x, y, z }) => ({ x, y, z })),
         label: result.handedness[index]?.[0]?.categoryName ?? `Hand ${index + 1}`,
         score: result.handedness[index]?.[0]?.score ?? 0,
       }));
-      workerScope.postMessage({ type: "result", frameId: message.frameId, timestampMs: message.timestampMs, hands } satisfies TrackingWorkerResponse);
+      workerScope.postMessage({ type: "result", frameId: message.frameId, timestampMs: message.timestampMs, hands, captureMs: message.captureMs, inferenceMs } satisfies TrackingWorkerResponse);
     } finally {
       message.bitmap.close();
     }

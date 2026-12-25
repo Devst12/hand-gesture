@@ -4,6 +4,8 @@ type FilterConfig = Readonly<{
   derivativeCutoff?: number;
 }>;
 
+export const DEFAULT_ONE_EURO_BETA = 8;
+
 function smoothingAlpha(cutoff: number, frequency: number): number {
   const period = 1 / Math.max(frequency, 1e-6);
   const tau = 1 / (2 * Math.PI * Math.max(cutoff, 1e-6));
@@ -20,7 +22,7 @@ export class OneEuroFilter {
 
   constructor(config: FilterConfig = {}) {
     this.minCutoff = config.minCutoff ?? 1.2;
-    this.beta = config.beta ?? 0.035;
+    this.beta = config.beta ?? DEFAULT_ONE_EURO_BETA;
     this.derivativeCutoff = config.derivativeCutoff ?? 1;
   }
 

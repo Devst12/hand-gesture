@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Hud } from "./Hud";
 import { explainCameraError, openCamera, releaseCamera } from "@/engine/camera/stream";
 import { listCameras, type CameraDevice } from "@/engine/camera/devices";
-import { HandTrackingController } from "@/engine/tracking/hand-landmarker";
+import { HandTrackingController, TRACKING_MODES, type TrackingMode } from "@/engine/tracking/hand-landmarker";
+import { HandPredictor } from "@/engine/tracking/hand-predictor";
+import { chooseBestTrackingMode, formatBenchmarkTable, summarizeBenchmark, type PerformanceSample, type TrackingBenchmarkResult } from "@/engine/tracking/benchmark";
 import { HandSmoother, type RawHand, type TrackedHand } from "@/engine/tracking/smoother";
 import { GestureRecognizer } from "@/engine/gestures/gesture-recognizer";
 import { GestureSampleRecorder } from "@/engine/gestures/sample-recorder";
@@ -26,12 +28,33 @@ import { ModeSelector } from "./ModeSelector";
 import { RecordingControls } from "./RecordingControls";
 import { ClipRecorder } from "@/engine/recording/clip-recorder";
 import { QualityController, type EffectiveQuality, type QualityMode } from "@/engine/quality/quality-controller";
+import { FaceLayer } from "./FaceLayer";
+import { PerformancePanel } from "./PerformancePanel";
 
 const CONNECTIONS: readonly (readonly [number, number])[] = [
   [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
   [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16],
   [13, 17], [17, 18], [18, 19], [19, 20], [0, 17],
 ];
+
+const TRACKING_MODE_STORAGE_KEY = "air-magic-tracking-mode";
+const BENCHMARK_MODE_MS = 30_000;
+const EMPTY_PERFORMANCE: PerformanceSample = { cameraFps: 0, frameCaptureMs: 0, handInferenceMs: 0, faceInferenceMs: 0, drawMs: 0, trackingFps: 0, renderFps: 0 };
+
+function storedTrackingMode(): TrackingMode {
+  if (typeof window === "undefined") return "worker GPU";
+  try {
+    const value = window.localStorage.getItem(TRACKING_MODE_STORAGE_KEY);
+    if (value === "worker GPU" || value === "worker CPU" || value === "main thread GPU" || value === "main thread CPU") return value;
+  } catch {
+    return "worker GPU";
+  }
+  return "worker GPU";
+}
+
+function pause(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+}
 
 export function Stage() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -41,11 +64,15 @@ export function Stage() {
   const sorcererCanvasRef = useRef<HTMLCanvasElement>(null);
   const stormCanvasRef = useRef<HTMLCanvasElement>(null);
   const recordingCanvasRef = useRef<HTMLCanvasElement>(null);
+  const faceCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const controllerRef = useRef<HandTrackingController | null>(null);
   const animationRef = useRef<number | null>(null);
   const startIdRef = useRef(0);
+  const controllerSetupIdRef = useRef(0);
+  const benchmarkRunIdRef = useRef(0);
+  const handPredictorRef = useRef(new HandPredictor());
   const smootherRef = useRef(new HandSmoother());
   const recognizerRef = useRef(new GestureRecognizer());
   const sampleRecorderRef = useRef(new GestureSampleRecorder());
@@ -63,13 +90,20 @@ export function Stage() {
   const modeSoundsRef = useRef(new ModeSounds());
   const handsRef = useRef<TrackedHand[]>([]);
   const gesturesRef = useRef<GestureActivation[]>([]);
-  const metricsRef = useRef({ render: 0, tracking: 0, lastTrackTime: 0 });
+  const metricsRef = useRef({ render: 0, tracking: 0 });
+  const performanceMetricsRef = useRef<PerformanceSample>(EMPTY_PERFORMANCE);
   const [devices, setDevices] = useState<CameraDevice[]>([]);
   const [selectedDevice, setSelectedDevice] = useState("");
   const [running, setRunning] = useState(false);
   const [cameraMessage, setCameraMessage] = useState("");
   const [trackingStatus, setTrackingStatus] = useState("Camera is off. Start it when you are ready.");
   const [renderFps, setRenderFps] = useState(0);
+  const [trackingMode, setTrackingModeState] = useState<TrackingMode>(storedTrackingMode);
+  const [delegate, setDelegate] = useState<TrackingMode | null>(null);
+  const [performanceMetrics, setPerformanceMetrics] = useState<PerformanceSample>(EMPTY_PERFORMANCE);
+  const [benchmarkRunning, setBenchmarkRunning] = useState(false);
+  const [benchmarkStatus, setBenchmarkStatus] = useState("");
+  const [benchmarkResults, setBenchmarkResults] = useState<TrackingBenchmarkResult[]>([]);
   const [qualityMode, setQualityModeState] = useState<QualityMode>("auto");
   const [effectiveQuality, setEffectiveQuality] = useState<EffectiveQuality>("balanced");
   const [clipRecording, setClipRecording] = useState(false);
@@ -110,6 +144,9 @@ export function Stage() {
 
   const stop = () => {
     startIdRef.current += 1;
+    controllerSetupIdRef.current += 1;
+    benchmarkRunIdRef.current += 1;
+    setBenchmarkRunning(false);
     if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
     animationRef.current = null;
     controllerRef.current?.close();
@@ -128,6 +165,7 @@ export function Stage() {
     wakeGestureRef.current.reset();
     useAirModeStore.getState().setAwake(false);
     smootherRef.current.reset();
+    handPredictorRef.current.reset();
     recognizerRef.current.reset();
     if (sampleRecorderRef.current.recording) sampleRecorderRef.current.finish();
     setSampleRecording(false);
@@ -162,6 +200,7 @@ export function Stage() {
 
   const updateHands = (hands: readonly RawHand[], timestampMs: number) => {
     handsRef.current = smootherRef.current.smooth(hands, timestampMs);
+    handPredictorRef.current.update(handsRef.current, timestampMs);
     gesturesRef.current = recognizerRef.current.update(handsRef.current, timestampMs);
     const mode = useAirModeStore.getState();
     const wakeAction = wakeGestureRef.current.update(gesturesRef.current, mode.awake);
@@ -177,14 +216,31 @@ export function Stage() {
         stageRef.current?.style.setProperty("--storm-shake-y", "0px");
       }
     }
-    const currentMode = useAirModeStore.getState();
-    const modeGestures = currentMode.awake ? gesturesRef.current : [];
-    drawingEngineRef.current.update(hands, currentMode.selectedMode === "writing" ? modeGestures : [], timestampMs);
-    ninjaEffectRef.current.update(handsRef.current, currentMode.selectedMode === "ninja" ? modeGestures : [], timestampMs);
-    sorcererEffectRef.current.update(handsRef.current, currentMode.selectedMode === "sorcerer" ? modeGestures : [], timestampMs);
-    stormEffectRef.current.update(handsRef.current, modeGestures, timestampMs, currentMode.selectedMode === "storm" && currentMode.awake);
     sampleRecorderRef.current.push(handsRef.current, timestampMs);
     metricsRef.current.tracking += 1;
+  };
+
+  const initializeHandTracking = async (mode: TrackingMode): Promise<TrackingMode | null> => {
+    const setupId = ++controllerSetupIdRef.current;
+    controllerRef.current?.close();
+    const controller = new HandTrackingController((update) => {
+      performanceMetricsRef.current = {
+        ...performanceMetricsRef.current,
+        frameCaptureMs: update.captureMs,
+        handInferenceMs: update.inferenceMs,
+      };
+      updateHands(update.hands, update.timestampMs);
+    }, setTrackingStatus);
+    controllerRef.current = controller;
+    setDelegate(null);
+    await controller.initialize(mode);
+    if (setupId !== controllerSetupIdRef.current || controllerRef.current !== controller) {
+      controller.close();
+      return null;
+    }
+    const actualMode = controller.currentMode;
+    setDelegate(actualMode);
+    return actualMode;
   };
 
   const startLoop = () => {
@@ -226,13 +282,22 @@ export function Stage() {
     }
     const recordingContext = recordingCanvas?.getContext("2d");
     const counters = metricsRef.current;
-    counters.lastTrackTime = 0;
     let metricsStart = performance.now();
     let lastRenderCount = counters.render;
     let lastTrackingCount = counters.tracking;
+    let lastCameraTime = video.currentTime;
+    let cameraFps = 0;
 
     const draw = (time: number) => {
+      const drawStart = performance.now();
       counters.render += 1;
+      const predictedHands = handPredictorRef.current.predict(time);
+      const currentMode = useAirModeStore.getState();
+      const modeGestures = currentMode.awake ? gesturesRef.current : [];
+      if (currentMode.selectedMode === "writing") drawingEngineRef.current.update(predictedHands, modeGestures, time);
+      if (currentMode.selectedMode === "ninja") ninjaEffectRef.current.update(predictedHands, modeGestures, time);
+      if (currentMode.selectedMode === "sorcerer") sorcererEffectRef.current.update(predictedHands, modeGestures, time);
+      if (currentMode.selectedMode === "storm") stormEffectRef.current.update(predictedHands, modeGestures, time, currentMode.awake);
       const box = canvas.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
       const width = Math.max(1, Math.round(box.width * dpr));
@@ -247,7 +312,7 @@ export function Stage() {
         const scale = Math.max(box.width / video.videoWidth, box.height / video.videoHeight);
         const offsetX = (box.width - video.videoWidth * scale) / 2;
         const offsetY = (box.height - video.videoHeight * scale) / 2;
-        for (const hand of handsRef.current) {
+        for (const hand of predictedHands) {
           context.lineWidth = 2;
           context.lineCap = "round";
           context.strokeStyle = "rgba(157, 194, 255, .88)";
@@ -285,9 +350,9 @@ export function Stage() {
         drawingEngineRef.current.render(inkContext, box.width, box.height, video.videoWidth, video.videoHeight);
       }
 
-      ninjaEffectRef.current.step(time);
       const selectedVisualMode = useAirModeStore.getState().selectedMode;
       if (selectedVisualMode === "ninja") {
+        ninjaEffectRef.current.step(time);
         ninjaRendererRef.current?.render(ninjaEffectRef.current.snapshot(), box.width, box.height, time);
       } else if (selectedVisualMode === "sorcerer") {
         sorcererRendererRef.current?.render(sorcererEffectRef.current.snapshot(time), box.width, box.height, time);
@@ -329,11 +394,14 @@ export function Stage() {
           recordingContext.drawImage(inkCanvas, 0, 0, captureWidth, captureHeight);
           recordingContext.restore();
         }
+        const faceCanvas = faceCanvasRef.current;
+        if (faceCanvas) recordingContext.drawImage(faceCanvas, 0, 0, captureWidth, captureHeight);
       }
 
-      if (time - counters.lastTrackTime >= 30) {
-        counters.lastTrackTime = time;
-        void controllerRef.current?.detect(video, time);
+      void controllerRef.current?.detect(video, time);
+      if (video.currentTime !== lastCameraTime) {
+        if (lastCameraTime > 0) cameraFps = Math.max(0, Math.round(1 / Math.max(0.001, video.currentTime - lastCameraTime)));
+        lastCameraTime = video.currentTime;
       }
       if (time - metricsStart >= 500) {
         const elapsed = (time - metricsStart) / 1000;
@@ -342,7 +410,8 @@ export function Stage() {
         const measuredQuality = qualityControllerRef.current.observe(measuredRenderFps, time);
         setEffectiveQuality(measuredQuality);
         ninjaEffectRef.current.setParticleLimit(qualityControllerRef.current.particleLimit);
-        setTrackingFps(Math.round((counters.tracking - lastTrackingCount) / elapsed));
+        const measuredTrackingFps = Math.round((counters.tracking - lastTrackingCount) / elapsed);
+        setTrackingFps(measuredTrackingFps);
         setHandCount(handsRef.current.length);
         setActiveGestures(gesturesRef.current.map((gesture) => gesture.name.replaceAll("-", " ")).join(", "));
         setSampleRecording(sampleRecorderRef.current.recording);
@@ -352,6 +421,14 @@ export function Stage() {
         setCanUndoInk(drawingEngineRef.current.canUndo);
         setCanRedoInk(drawingEngineRef.current.canRedo);
         setPenDown(drawingEngineRef.current.isDrawing);
+        performanceMetricsRef.current = {
+          ...performanceMetricsRef.current,
+          cameraFps,
+          drawMs: performance.now() - drawStart,
+          trackingFps: measuredTrackingFps,
+          renderFps: measuredRenderFps,
+        };
+        setPerformanceMetrics(performanceMetricsRef.current);
         lastRenderCount = counters.render;
         lastTrackingCount = counters.tracking;
         metricsStart = time;
@@ -394,15 +471,14 @@ export function Stage() {
       const activeId = stream.getVideoTracks()[0]?.getSettings().deviceId;
       if (activeId) setSelectedDevice(activeId);
 
-      const controller = new HandTrackingController(({ hands, timestampMs }) => updateHands(hands, timestampMs), setTrackingStatus);
-      controllerRef.current = controller;
-      await controller.initialize();
+      const actualMode = await initializeHandTracking(trackingMode);
       if (startId !== startIdRef.current || streamRef.current !== stream) {
-        controller.close();
-        if (controllerRef.current === controller) controllerRef.current = null;
+        controllerRef.current?.close();
+        controllerRef.current = null;
         releaseCamera(stream);
         return;
       }
+      if (!actualMode) throw new Error("Hand tracking setup was interrupted.");
       startLoop();
     } catch (error) {
       const friendly = explainCameraError(error);
@@ -430,12 +506,80 @@ export function Stage() {
     }
   };
 
+  const selectTrackingMode = async (mode: TrackingMode) => {
+    setTrackingModeState(mode);
+    try { window.localStorage.setItem(TRACKING_MODE_STORAGE_KEY, mode); } catch { /* Browser storage can be unavailable. */ }
+    if (running) {
+      try {
+        await initializeHandTracking(mode);
+      } catch (error) {
+        setTrackingStatus(`Could not start ${mode}: ${error instanceof Error ? error.message : "tracking setup failed"}`);
+      }
+    }
+  };
+
+  const runBenchmark = async () => {
+    if (!running || benchmarkRunning || !videoRef.current) return;
+    const runId = ++benchmarkRunIdRef.current;
+    setBenchmarkRunning(true);
+    setBenchmarkStatus("Preparing benchmark…");
+    setBenchmarkResults([]);
+    const results: TrackingBenchmarkResult[] = [];
+    try {
+      for (const mode of TRACKING_MODES) {
+        if (runId !== benchmarkRunIdRef.current) return;
+        const actualMode = await initializeHandTracking(mode);
+        if (!actualMode || runId !== benchmarkRunIdRef.current) return;
+        await pause(1500);
+        const samples: PerformanceSample[] = [];
+        const sampleCount = Math.ceil(BENCHMARK_MODE_MS / 1000);
+        for (let second = 0; second < sampleCount; second += 1) {
+          if (runId !== benchmarkRunIdRef.current) return;
+          setBenchmarkStatus(`${mode}: ${second + 1}/${sampleCount} seconds`);
+          await pause(1000);
+          samples.push({ ...performanceMetricsRef.current });
+        }
+        results.push(summarizeBenchmark(mode, controllerRef.current?.currentMode ?? "unavailable", samples));
+        setBenchmarkResults([...results]);
+      }
+      const best = chooseBestTrackingMode(results);
+      if (!best) {
+        setBenchmarkStatus("No tracking mode completed; check the camera and worker status.");
+        return;
+      }
+      const chosenMode = best.delegate === "unavailable" ? best.mode : best.delegate;
+      setTrackingModeState(chosenMode);
+      try { window.localStorage.setItem(TRACKING_MODE_STORAGE_KEY, chosenMode); } catch { /* Browser storage can be unavailable. */ }
+      await initializeHandTracking(chosenMode);
+      setBenchmarkStatus(`Best measured: ${chosenMode} (${best.trackingFps.toFixed(1)} tracking FPS, ${best.renderFps.toFixed(1)} render FPS).`);
+    } catch (error) {
+      setBenchmarkStatus(`Benchmark stopped: ${error instanceof Error ? error.message : "tracking setup failed"}`);
+    } finally {
+      if (runId === benchmarkRunIdRef.current) setBenchmarkRunning(false);
+    }
+  };
+
+  const copyBenchmarkResults = async () => {
+    try {
+      await navigator.clipboard.writeText(formatBenchmarkTable(benchmarkResults));
+      setBenchmarkStatus("Benchmark table copied.");
+    } catch {
+      setBenchmarkStatus("Clipboard access unavailable; select and copy the table.");
+    }
+  };
+
+  const updateFaceInferenceMs = useCallback((milliseconds: number) => {
+    performanceMetricsRef.current = { ...performanceMetricsRef.current, faceInferenceMs: milliseconds };
+  }, []);
+
   const copyReport = async () => {
     const browser = navigator.userAgent;
     const camera = devices.find((device) => device.deviceId === selectedDevice)?.label ?? "Default camera";
     const report = [
-      "Phase: 8",
+      "Phase: 10",
       `Render FPS / tracking FPS: ${renderFps} / ${trackingFps}`,
+      `Camera FPS / capture ms / hand inference ms / face inference ms / draw ms: ${performanceMetrics.cameraFps} / ${performanceMetrics.frameCaptureMs.toFixed(1)} / ${performanceMetrics.handInferenceMs.toFixed(1)} / ${performanceMetrics.faceInferenceMs.toFixed(1)} / ${performanceMetrics.drawMs.toFixed(1)}`,
+      `Tracking mode / delegate: ${trackingMode} / ${delegate ?? "not started"}`,
       `Browser and camera: ${browser} / ${camera}`,
       "Light (bright / dim): Not recorded",
       `Checklist passed: Camera ${running ? "started" : "off"}; mode ${selectedMode}, ${awake ? "awake" : "sleeping"}; quality ${qualityMode} (${effectiveQuality}); clip ${clipRecording ? "recording" : clipStatus || "idle"}; ${handCount} hand(s) currently tracked; active signs: ${activeGestures || "none"}; ${trackingStatus}`,
@@ -572,6 +716,7 @@ export function Stage() {
       <canvas className="sorcerer-canvas" ref={sorcererCanvasRef} aria-hidden="true" />
       <canvas className="storm-canvas" ref={stormCanvasRef} aria-hidden="true" />
       <canvas className="ink-canvas" ref={inkCanvasRef} aria-label="Air writing canvas" />
+      <canvas className="face-canvas" ref={faceCanvasRef} aria-hidden="true" />
       <canvas className="recording-canvas" ref={recordingCanvasRef} aria-hidden="true" />
       {!running && (
         <div className="stage__message">
@@ -603,6 +748,25 @@ export function Stage() {
       <details className="stage-tools-menu">
         <summary className="stage-tools-menu__button">Tools</summary>
         <div className="stage-tools-menu__panel">
+          <details className="stage-tools-menu__group">
+            <summary>Performance and tracking</summary>
+            <PerformancePanel
+              cameraRunning={running}
+              selectedMode={trackingMode}
+              delegate={delegate}
+              metrics={performanceMetrics}
+              benchmarkStatus={benchmarkStatus}
+              benchmarkRunning={benchmarkRunning}
+              results={benchmarkResults}
+              onSelectMode={(mode) => void selectTrackingMode(mode)}
+              onBenchmark={() => void runBenchmark()}
+              onCopyResults={() => void copyBenchmarkResults()}
+            />
+          </details>
+          <details className="stage-tools-menu__group">
+            <summary>Face and eye tracking</summary>
+            <FaceLayer videoRef={videoRef} canvasRef={faceCanvasRef} running={running} onInferenceMs={updateFaceInferenceMs} />
+          </details>
           <details className="stage-tools-menu__group">
             <summary>Recording and quality</summary>
             <RecordingControls

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OneEuroFilter } from "../src/engine/tracking/one-euro-filter";
+import { DEFAULT_ONE_EURO_BETA, OneEuroFilter } from "../src/engine/tracking/one-euro-filter";
 
 describe("OneEuroFilter", () => {
   it("reduces small still-hand noise", () => {
@@ -22,5 +22,12 @@ describe("OneEuroFilter", () => {
 
     expect(fastOutput).toBeGreaterThan(slowOutput);
     expect(fastOutput).toBeLessThan(1);
+  });
+
+  it("uses beta 8 by default for responsive hand motion", () => {
+    const filter = new OneEuroFilter();
+    expect(DEFAULT_ONE_EURO_BETA).toBe(8);
+    filter.filter(0, 0);
+    expect(filter.filter(1, 33)).toBeGreaterThan(0.8);
   });
 });

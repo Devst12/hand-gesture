@@ -18,9 +18,10 @@ export class HandSmoother {
   smooth(hands: readonly RawHand[], timestampMs: number): TrackedHand[] {
     const activeKeys = new Set<string>();
     const result = hands.map((hand, handIndex) => {
+      const handKey = hand.label === "Left" || hand.label === "Right" ? hand.label : `${hand.label}:${handIndex}`;
       const landmarks = hand.landmarks.map((point, pointIndex) => {
         const filterAxis = (axis: keyof Point3): number => {
-          const key = `${handIndex}:${pointIndex}:${axis}`;
+          const key = `${handKey}:${pointIndex}:${axis}`;
           activeKeys.add(key);
           let filter = this.filters.get(key);
           if (!filter) {

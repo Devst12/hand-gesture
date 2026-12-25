@@ -174,6 +174,22 @@ body {
 .stage-tools-menu__group:last-child { border-bottom: 0; }
 .stage-tools-menu__group > summary { padding: 11px 3px; color: #d7e1f8; cursor: pointer; font-size: 11px; list-style: none; }
 .stage-tools-menu__group[open] > summary { color: #a9c3ff; }
+.performance-panel { display: grid; gap: 10px; padding: 2px 0 12px; color: #c6d1e7; font-size: 11px; }
+.performance-panel__mode { display: grid; gap: 5px; }
+.performance-panel__mode select { width: 100%; }
+.performance-panel__metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin: 0; }
+.performance-panel__metrics > div { min-width: 0; padding: 7px; border-radius: 8px; background: rgba(10, 15, 27, .62); }
+.performance-panel__metrics dt { color: #91a3c1; font-size: 9px; text-transform: uppercase; letter-spacing: .06em; }
+.performance-panel__metrics dd { margin: 3px 0 0; color: #edf3ff; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.performance-panel__benchmark, .performance-panel__results-heading button { min-height: 34px; padding: 7px 10px; border: 1px solid rgba(174, 192, 255, .2); border-radius: 8px; background: #161e2d; color: #e8efff; cursor: pointer; }
+.performance-panel__benchmark:disabled { cursor: wait; opacity: .75; }
+.performance-panel__hint, .performance-panel > p { margin: 0; color: #91a3c1; line-height: 1.4; }
+.performance-panel__results { min-width: 0; }
+.performance-panel__results-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.performance-panel__table-scroll { max-width: 100%; overflow-x: auto; }
+.performance-panel table { width: 100%; border-collapse: collapse; font-size: 9px; white-space: nowrap; }
+.performance-panel th, .performance-panel td { padding: 5px 6px; border-bottom: 1px solid rgba(174, 192, 255, .12); text-align: right; }
+.performance-panel th:first-child { text-align: left; }
 .stage-tools-menu .release-controls--drawer, .stage-tools-menu .drawing-toolbar--drawer, .stage-tools-menu .gesture-recorder--drawer { position: static; top: auto; right: auto; left: auto; width: auto; max-width: none; margin: 0; padding: 2px 2px 12px; border: 0; border-radius: 0; background: transparent; box-shadow: none; backdrop-filter: none; }
 .stage-tools-menu .gesture-recorder__heading { margin-bottom: 8px; }
 .stage-tools-menu .drawing-toolbar__heading { margin-bottom: 9px; }
@@ -207,3 +223,8 @@ body { overflow: hidden; background: #000; }
 .app-shell { width: 100vw; height: 100vh; height: 100dvh; min-height: 0; padding: 0; overflow: hidden; background: #000; }
 .stage { width: 100%; height: 100%; min-height: 0; margin: 0; overflow: hidden; border: 0; border-radius: 0; background: #000; box-shadow: none; }
 .stage::before, .stage::after { display: none; }
+.face-canvas { position: absolute; z-index: 4; inset: 0; width: 100%; height: 100%; transform: scaleX(-1); pointer-events: none; }
+.face-layer-controls { padding: 2px 2px 12px; color: #cdd7ed; font-size: 11px; }
+.face-layer-controls label { display: flex; align-items: center; gap: 7px; }
+.face-layer-controls input { accent-color: #a9c3ff; }
+.face-layer-controls p { margin-top: 8px !important; font-size: 10px !important; }
