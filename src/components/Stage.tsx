@@ -147,7 +147,6 @@ export function Stage() {
         drawingEngineRef.current.endStroke();
         ninjaEffectRef.current.reset();
         sorcererEffectRef.current.reset();
-      sorcererEffectRef.current.reset();
         stormEffectRef.current.reset();
         stageRef.current?.style.setProperty("--storm-shake-x", "0px");
         stageRef.current?.style.setProperty("--storm-shake-y", "0px");

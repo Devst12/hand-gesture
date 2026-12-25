@@ -64,8 +64,8 @@ export class StormModeEffect {
       charges: this.charges,
       seals: this.seals,
       arc: this.arc,
-      shakeX: Math.sin(timestampMs * 0.051) * intensity * 1.5,
-      shakeY: Math.cos(timestampMs * 0.047) * intensity * 1.2,
+      shakeX: intensity === 0 ? 0 : Math.sin(timestampMs * 0.051) * intensity * 1.5,
+      shakeY: intensity === 0 ? 0 : Math.cos(timestampMs * 0.047) * intensity * 1.2,
     };
   }
 
